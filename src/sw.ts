@@ -3,7 +3,6 @@ import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { runChecks } from './alerts/notify';
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<{ url: string; revision: string | null }> };
 
@@ -21,12 +20,6 @@ registerRoute(({ url }) => url.pathname.startsWith(`${import.meta.env.BASE_URL}d
   new StaleWhileRevalidate({ cacheName: 'static-data' }));
 
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
-
-// Sprawdzanie tras w tle (Chrome/Edge, zainstalowana aplikacja)
-self.addEventListener('periodicsync', (e: Event) => {
-  const ev = e as ExtendableEvent & { tag: string };
-  if (ev.tag === 'road-check') ev.waitUntil(runChecks(self.registration).catch(() => 0));
-});
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
