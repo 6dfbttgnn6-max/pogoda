@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { ArrowDownUp, Ban, Check, Crosshair, Download, Flag, Info, Loader2, Route as RouteIcon, Save, ShieldCheck } from 'lucide-react';
+import { ArrowDownUp, Ban, Check, Crosshair, Download, Flag, Info, Loader2, MapPinPlus, Plus, Route as RouteIcon, Save, ShieldCheck, X } from 'lucide-react';
 import type { LngLat, Place } from '../types';
 import type { UserLocation } from '../lib/location';
 import { planOffroadRoute, RouteError, type OffroadRoute } from '../offroad/router';
@@ -8,9 +8,10 @@ import { fetchTerrainForecast, nowIndex, type TerrainForecast } from '../offroad
 import { assessTerrain, forSurface, PASS_LABEL, type Pass, type TerrainState } from '../offroad/trafficability';
 import { offroadPrep } from '../offroad/prep';
 import { VEHICLE_LABEL, isAsphalt } from '../offroad/legal';
-import { ASPHALT_COLOR, CLASS_LABEL, DIRT_COLOR, FORBIDDEN_COLOR, PassBadge, SURFACE_LABEL, VehiclePicker, km, lineColor, lineKind, useVehicle } from '../offroad/ui';
+import { ASPHALT_COLOR, CLASS_LABEL, DIRT_COLOR, FORBIDDEN_COLOR, UNKNOWN_COLOR, PassBadge, SURFACE_LABEL, VehiclePicker, km, lineColor, lineKind, useVehicle } from '../offroad/ui';
 import { computeStats, saveTrack, toGpx, type Track } from '../offroad/tracks';
 import { PlaceSearch } from '../components/PlaceSearch';
+import { reverseGeocode } from '../data/geocode';
 import { AdviceCard } from '../components/AdviceCard';
 import { firstSymbolLayer, fitPadding, removeLayers, useMap, useMapEffect } from '../components/MapCanvas';
 import { formatDuration, formatTime } from '../lib/time';
@@ -35,6 +36,8 @@ interface Result {
 export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: Props) {
   const [from, setFrom] = useStored<Place | null>('pd.off.from', null);
   const [to, setTo] = useStored<Place | null>('pd.off.to', null);
+  const [via, setVia] = useStored<Place[]>('pd.off.via', []);
+  const [picking, setPicking] = useState(false);
   const [vehicle, setVehicle] = useVehicle();
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,11 +46,11 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
   const { dark, map } = useMap();
   const start = from ?? myPlace(loc);
 
-  useEffect(() => { setRes(null); setError(null); setSaved(false); }, [start.lat, start.lon, to?.lat, to?.lon, vehicle]);
+  useEffect(() => { setRes(null); setError(null); setSaved(false); }, [start.lat, start.lon, to?.lat, to?.lon, vehicle, via]);
 
   // „Prowadź tutaj” z zakładki Miejsca: ustaw cel i od razu wyznacz trasę
   const [pending, setPending] = useState(false);
-  useEffect(() => { if (navTarget) { setFrom(null); setTo(navTarget.place); setPending(true); } }, [navTarget]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (navTarget) { setFrom(null); setVia([]); setTo(navTarget.place); setPending(true); } }, [navTarget]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (pending && to && navTarget && to.lat === navTarget.place.lat && to.lon === navTarget.place.lon) { setPending(false); plan(); } }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const plan = async () => {
@@ -55,20 +58,20 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
     const ac = new AbortController();
     setBusy({ done: 0, total: 1 }); setError(null); setRes(null); setSaved(false);
     try {
-      const a: LngLat = [start.lon, start.lat], b: LngLat = [to.lon, to.lat];
-      const { route, usedForbidden } = await planOffroadRoute(a, b, vehicle, { onProgress: (done, total) => setBusy({ done, total }), signal: ac.signal });
+      const pts: LngLat[] = [[start.lon, start.lat], ...via.map((v): LngLat => [v.lon, v.lat]), [to.lon, to.lat]];
+      const { route, usedForbidden } = await planOffroadRoute(pts, vehicle, { onProgress: (done, total) => setBusy({ done, total }), signal: ac.signal });
       // prognoza w kilku punktach trasy
-      const pts = samplePoints(route, Math.min(6, Math.max(2, Math.ceil(route.meters / 6000))));
+      const samples = samplePoints(route, Math.min(6, Math.max(2, Math.ceil(route.meters / 6000))));
       let fcs: TerrainForecast[] = [];
-      try { fcs = await fetchTerrainForecast(pts.map((p) => ({ lat: p.at[1], lon: p.at[0] }))); } catch { /* bez prognozy pokażemy tylko zakazy */ }
+      try { fcs = await fetchTerrainForecast(samples.map((p) => ({ lat: p.at[1], lon: p.at[0] }))); } catch { /* bez prognozy pokażemy tylko zakazy */ }
       const startAt = Date.now();
-      const states = fcs.map((f, k) => assessTerrain(f.hours, nowIndex(f.hours, startAt + pts[k].sec * 1000), vehicle));
+      const states = fcs.map((f, k) => assessTerrain(f.hours, nowIndex(f.hours, startAt + samples[k].sec * 1000), vehicle));
       const legPass: Pass[] = [];
       let acc = 0;
       for (const l of route.legs) {
         const mid = acc + l.meters / 2; acc += l.meters;
         let k = 0;
-        for (let j = 0; j < pts.length; j++) if (Math.abs(pts[j].m - mid) < Math.abs(pts[k].m - mid)) k = j;
+        for (let j = 0; j < samples.length; j++) if (Math.abs(samples[j].m - mid) < Math.abs(samples[k].m - mid)) k = j;
         const st = states[k];
         legPass.push(st ? forSurface(st, l.seg.surface === 'paved' || ['minor', 'tertiary', 'secondary', 'primary'].includes(l.seg.cls), vehicle) : 0);
       }
@@ -96,6 +99,7 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
     m.addSource('or-route', { type: 'geojson', data: fc });
     m.addLayer({ id: 'or-casing', type: 'line', source: 'or-route', filter: ['!=', ['get', 'kind'], 'asphalt'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': dark ? '#020617' : '#ffffff', 'line-width': 9 } }, before);
     m.addLayer({ id: 'or-asphalt', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'asphalt'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-dasharray': [2, 1.5] } }, before);
+    m.addLayer({ id: 'or-unknown', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'unknown'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 4.5 } }, before);
     m.addLayer({ id: 'or-line', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'dirt'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5.5 } }, before);
     m.addLayer({ id: 'or-forbidden', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'forbidden'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-dasharray': [1.4, 1] } }, before);
     const pin = (t: string, bg: string) => { const el = document.createElement('div'); el.className = 'pin'; el.style.background = bg; el.textContent = t; return el; };
@@ -113,13 +117,36 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
       div.append(t1, t2, t3);
       popup.setLngLat(e.lngLat).setDOMContent(div).addTo(m);
     };
-    for (const id of ['or-line', 'or-forbidden', 'or-asphalt']) m.on('click', id, onClick);
+    for (const id of ['or-line', 'or-forbidden', 'or-asphalt', 'or-unknown']) m.on('click', id, onClick);
     return () => {
-      for (const id of ['or-line', 'or-forbidden', 'or-asphalt']) m.off('click', id, onClick);
+      for (const id of ['or-line', 'or-forbidden', 'or-asphalt', 'or-unknown']) m.off('click', id, onClick);
       popup.remove(); a.remove(); b.remove();
-      removeLayers(m, ['or-forbidden', 'or-line', 'or-asphalt', 'or-casing'], ['or-route']);
+      removeLayers(m, ['or-forbidden', 'or-line', 'or-unknown', 'or-asphalt', 'or-casing'], ['or-route']);
     };
   }, [active, res, dark]);
+
+  // tryb wybierania punktu pośredniego na mapie
+  useEffect(() => {
+    if (!map || !active || !picking) return;
+    map.getCanvas().style.cursor = 'crosshair';
+    const onClick = async (e: maplibregl.MapMouseEvent) => {
+      const { lng, lat } = e.lngLat;
+      setPicking(false);
+      let name = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      try { const r = await reverseGeocode(lat, lng); name = `okolice ${r.name}`; } catch { /* nazwa opcjonalna */ }
+      setVia((v) => insertVia(v, { name, label: '', lat, lon: lng }, start, to));
+    };
+    map.once('click', onClick);
+    return () => { map.off('click', onClick); map.getCanvas().style.cursor = ''; };
+  }, [map, active, picking]); // eslint-disable-line react-hooks/exhaustive-deps
+  useMapEffect((m) => {
+    if (!active || !via.length) return;
+    const ms = via.map((v, i) => {
+      const el = document.createElement('div'); el.className = 'pin'; el.style.background = '#7c3aed'; el.style.width = '24px'; el.style.height = '24px'; el.style.fontSize = '11px'; el.textContent = String(i + 1);
+      return new maplibregl.Marker({ element: el }).setLngLat([v.lon, v.lat]).addTo(m);
+    });
+    return () => ms.forEach((x) => x.remove());
+  }, [active, via]);
 
   useEffect(() => {
     if (!map || !active || !res) return;
@@ -160,8 +187,26 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
           icon={<span style={{ width: 12, height: 12, borderRadius: 6, border: '3px solid var(--accent)', display: 'block' }} />}
           extra={[{ label: 'Moja lokalizacja', icon: <Crosshair size={16} />, onPick: () => { setFrom(null); onLocate(); } }]} />
         <PlaceSearch value={to} onChange={setTo} placeholder="Dokąd? np. Żuromin" near={loc} icon={<Flag size={16} />} />
-        <button className="icon-btn swap" aria-label="Zamień start i cel" onClick={() => { const a = from, b = to; setFrom(b); setTo(a ?? myPlace(loc)); }}><ArrowDownUp size={16} /></button>
+        <button className="icon-btn swap" aria-label="Zamień start i cel" onClick={() => { const a = from, b = to; setFrom(b); setTo(a ?? myPlace(loc)); setVia([...via].reverse()); }}><ArrowDownUp size={16} /></button>
       </div>
+      {via.length > 0 && (
+        <div className="via-list">
+          {via.map((v, i) => (
+            <div key={`${v.lat},${v.lon},${i}`} className="via">
+              <span className="via-n">{i + 1}</span>
+              <span className="grow ellipsis">Przez: {v.name}</span>
+              <button className="icon-btn" aria-label="Usuń punkt pośredni" onClick={() => setVia(via.filter((_, k) => k !== i))}><X size={15} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="row" style={{ gap: 8 }}>
+        <button className={`btn sm grow ${picking ? 'primary' : ''}`} onClick={() => setPicking(!picking)} disabled={via.length >= 5}>
+          <MapPinPlus size={15} /> {picking ? 'Stuknij mapę…' : 'Przez: z mapy'}
+        </button>
+        <ViaSearch near={to ? { lat: (start.lat + to.lat) / 2, lon: (start.lon + to.lon) / 2 } : start} disabled={via.length >= 5} onPick={(p) => setVia(insertVia(via, p, start, to))} />
+      </div>
+      {picking && <div className="note"><MapPinPlus size={16} /> Stuknij na mapie drogę, którą chcesz przejechać. Trasa poprowadzi przez ten punkt.</div>}
       <VehiclePicker value={vehicle} onChange={setVehicle} />
       <button className="btn primary block" disabled={!to || !!busy} onClick={plan}>
         {busy ? <><Loader2 size={16} className="spin" /> Pobieram mapę dróg {busy.total > 1 ? `${Math.round((busy.done / busy.total) * 100)}%` : ''}</> : <><RouteIcon size={16} /> Wyznacz trasę terenową</>}
@@ -197,6 +242,7 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
 
           <div className="map-key">
             <span><i style={{ background: DIRT_COLOR[dark ? 'dark' : 'light'] }} />leśne, polne, gruntowe</span>
+            <span><i style={{ background: UNKNOWN_COLOR[dark ? 'dark' : 'light'] }} />nawierzchnia nieznana</span>
             <span><i className="dash" style={{ color: ASPHALT_COLOR[dark ? 'dark' : 'light'] }} />łącznik asfaltowy</span>
             <span><i className="dash" style={{ color: FORBIDDEN_COLOR[dark ? 'dark' : 'light'] }} />zakaz</span>
           </div>
@@ -284,4 +330,29 @@ function groupLegs(r: OffroadRoute, pass: Pass[]) {
 
 function emptyState(): TerrainState {
   return { level: 0, reasons: ['Brak prognozy: nie udało się ocenić przejezdności. Pokazujemy tylko zakazy.'], rain24: 0, rain48: 0, snowCm: 0, soilTemp: null, moisture: null, frozen: false, thaw: false, gust: 0, storm: false };
+}
+
+/** Wstawia punkt pośredni tam, gdzie najmniej wydłuża trasę. */
+function insertVia(via: Place[], p: Place, start: Place, to: Place | null): Place[] {
+  const chain = [start, ...via, ...(to ? [to] : [])];
+  if (chain.length < 2) return [...via, p];
+  const d = (a: Place, b: Place) => Math.hypot((a.lon - b.lon) * Math.cos((a.lat * Math.PI) / 180), a.lat - b.lat);
+  let best = via.length, bestCost = Infinity;
+  for (let i = 0; i < chain.length - 1; i++) {
+    const cost = d(chain[i], p) + d(p, chain[i + 1]) - d(chain[i], chain[i + 1]);
+    if (cost < bestCost) { bestCost = cost; best = i; }
+  }
+  const out = [...via];
+  out.splice(Math.min(best, via.length), 0, p);
+  return out;
+}
+
+function ViaSearch({ near, onPick, disabled }: { near: { lat: number; lon: number }; onPick: (p: Place) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!open) return <button className="btn sm grow" disabled={disabled} onClick={() => setOpen(true)}><Plus size={15} /> Przez: wpisz</button>;
+  return (
+    <div className="grow" style={{ minWidth: 0 }}>
+      <PlaceSearch value={null} onChange={(p) => { if (p) { onPick(p); setOpen(false); } }} placeholder="Przez… (wieś, las)" near={near} autoFocus local />
+    </div>
+  );
 }

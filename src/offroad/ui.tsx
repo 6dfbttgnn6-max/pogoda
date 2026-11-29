@@ -13,17 +13,21 @@ export const PASS_COLOR: Record<'light' | 'dark', Record<Pass, string>> = {
 export const FORBIDDEN_COLOR = { light: '#dc2626', dark: '#ef4444' };
 export const DIRT_COLOR = { light: '#16a34a', dark: '#22c55e' };
 export const ASPHALT_COLOR = { light: '#2563eb', dark: '#60a5fa' };
-export type LineKind = 'forbidden' | 'dirt' | 'asphalt';
+/** Nawierzchnia nieoznaczona w danych: oliwkowa, między gruntem a asfaltem. */
+export const UNKNOWN_COLOR = { light: '#84a32a', dark: '#bef264' };
+export type LineKind = 'forbidden' | 'dirt' | 'unknown' | 'asphalt';
 const PUBLIC_CLS = new Set(['minor', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']);
 export function lineKind(seg: { cls: string; surface: string | null }, status: LegalStatus): LineKind {
   if (status === 'forbidden') return 'forbidden';
   if (seg.surface === 'unpaved' || seg.cls === 'track' || seg.cls === 'path') return 'dirt';
-  if (PUBLIC_CLS.has(seg.cls) || seg.surface === 'paved') return 'asphalt';
+  if (seg.surface === 'paved') return 'asphalt';
+  if (!seg.surface && ['minor', 'tertiary', 'service'].includes(seg.cls)) return 'unknown';
+  if (PUBLIC_CLS.has(seg.cls)) return 'asphalt';
   return 'dirt';
 }
 export function lineColor(kind: LineKind, dark: boolean): string {
   const t = dark ? 'dark' : 'light';
-  return kind === 'forbidden' ? FORBIDDEN_COLOR[t] : kind === 'asphalt' ? ASPHALT_COLOR[t] : DIRT_COLOR[t];
+  return kind === 'forbidden' ? FORBIDDEN_COLOR[t] : kind === 'asphalt' ? ASPHALT_COLOR[t] : kind === 'unknown' ? UNKNOWN_COLOR[t] : DIRT_COLOR[t];
 }
 
 export const STATUS_LABEL: Record<LegalStatus, string> = { ok: 'Dozwolona', road: 'Droga publiczna', forbidden: 'Zakaz wjazdu' };
