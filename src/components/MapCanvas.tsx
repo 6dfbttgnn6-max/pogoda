@@ -100,9 +100,19 @@ export function removeLayers(map: MLMap, layers: string[], sources: string[]) {
   for (const s of sources) if (map.getSource(s)) map.removeSource(s);
 }
 
-/** Pierwsza warstwa z etykietami, żeby nasze warstwy rysować pod nazwami miejscowości. */
+/**
+ * Warstwa, przed którą wstawiamy własne linie: tuż nad ostatnią warstwą dróg podkładu
+ * (żeby nasze trasy nie chowały się pod asfaltem), ale pod etykietami miejscowości.
+ */
 export function firstSymbolLayer(map: MLMap): string | undefined {
-  return map.getStyle().layers?.find((l) => l.type === 'symbol')?.id;
+  const layers = map.getStyle().layers ?? [];
+  let lastRoad = -1;
+  layers.forEach((l, i) => {
+    const src = (l as { 'source-layer'?: string })['source-layer'];
+    if (l.type === 'line' && (src === 'transportation' || src === 'transportation_name')) lastRoad = i;
+  });
+  for (let i = lastRoad + 1; i < layers.length; i++) if (layers[i].type === 'symbol') return layers[i].id;
+  return undefined;
 }
 
 /** Odstępy do dopasowania widoku mapy, z uwzględnieniem dolnego arkusza na telefonie. */

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, CircleDot, Clock, CloudFog, CloudRain, Eraser, Fuel, Lightbulb, Link2, Package, Scale, Snowflake, SprayCan, Wind } from 'lucide-react';
-import type { Advice, AdviceIcon } from '../risk/advice';
+import type { Advice, AdviceIcon } from '../offroad/prep';
 
 const ICON: Record<AdviceIcon, typeof Snowflake> = {
   chains: Link2, tyre: CircleDot, washer: SprayCan, scraper: Eraser, ice: Snowflake, fog: CloudFog,

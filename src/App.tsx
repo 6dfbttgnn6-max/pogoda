@@ -1,31 +1,31 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bell, Gauge, Map as MapIcon, Moon, Route as RouteIcon, Sun, Snowflake } from 'lucide-react';
-import type { ImgwWarning } from './types';
+import { CloudSun, Map as MapIcon, MapPinned, Moon, Mountain, Route as RouteIcon, Spline, Sun } from 'lucide-react';
+import type { ImgwWarning, Place } from './types';
 import { MapProvider, MapSlot } from './components/MapCanvas';
-import { NowView } from './views/NowView';
-import { RouteView } from './views/RouteView';
-import { MapView } from './views/MapView';
-import { AlertsView } from './views/AlertsView';
+import { ConditionsView } from './views/ConditionsView';
+import { OffroadRouteView } from './views/OffroadRouteView';
+import { OffroadMapView } from './views/OffroadMapView';
+import { TracksView } from './views/TracksView';
+import { PlacesView } from './views/PlacesView';
 import { useUserLocation } from './lib/location';
 import { useStored } from './lib/store';
 import { fetchWarnings, warningsFor } from './data/imgw';
 import { findPowiat, loadPowiaty } from './data/powiaty';
-import { loadWatches, saveWatches, type Watch } from './alerts/store';
-import { runChecks } from './alerts/notify';
 import { isDemo } from './data/demo';
 import { isActive, warningKind } from './risk/engine';
 
-type View = 'now' | 'route' | 'map' | 'alerts';
-const TABS: Array<{ id: View; label: string; icon: typeof Gauge }> = [
-  { id: 'now', label: 'Teraz', icon: Gauge },
+type View = 'conditions' | 'route' | 'map' | 'places' | 'tracks';
+const TABS: Array<{ id: View; label: string; icon: typeof CloudSun }> = [
+  { id: 'conditions', label: 'Warunki', icon: CloudSun },
   { id: 'route', label: 'Trasa', icon: RouteIcon },
   { id: 'map', label: 'Mapa', icon: MapIcon },
-  { id: 'alerts', label: 'Alerty', icon: Bell },
+  { id: 'places', label: 'Miejsca', icon: MapPinned },
+  { id: 'tracks', label: 'Ślady', icon: Spline },
 ];
 
 function initialView(): View {
   const v = new URLSearchParams(location.search).get('view');
-  return (TABS.some((t) => t.id === v) ? v : 'now') as View;
+  return (TABS.some((t) => t.id === v) ? v : 'conditions') as View;
 }
 
 export default function App() {
@@ -36,7 +36,8 @@ export default function App() {
   const { loc, status, locate, setManual } = useUserLocation();
   const [warnings, setWarnings] = useState<ImgwWarning[]>([]);
   const [teryt, setTeryt] = useState<string | null>(null);
-  const [watches, setWatchesState] = useState<Watch[]>([]);
+  const [tracksRev, setTracksRev] = useState(0);
+  const [navTarget, setNavTarget] = useState<{ place: Place; n: number } | null>(null);
   const [sheet, setSheet] = useState<'min' | 'mid' | 'max'>('mid');
 
   useEffect(() => {
@@ -68,17 +69,6 @@ export default function App() {
     return () => { alive = false; };
   }, [loc.lat, loc.lon]);
 
-  // Zapisane trasy + sprawdzanie, gdy aplikacja jest otwarta
-  useEffect(() => { loadWatches().then(setWatchesState); }, []);
-  const setWatches = (w: Watch[]) => { setWatchesState(w); saveWatches(w); };
-  useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
-    const run = () => navigator.serviceWorker.ready.then((reg) => runChecks(reg)).then((n) => { if (n) loadWatches().then(setWatchesState); }).catch(() => {});
-    run();
-    const t = setInterval(() => document.visibilityState === 'visible' && run(), 15 * 60 * 1000);
-    return () => clearInterval(t);
-  }, []);
-
   const locWarnings = useMemo(() => warningsFor(warnings, teryt), [warnings, teryt]);
   const urgent = locWarnings.some((w) => isActive(w, Date.now()) && warningKind(w));
 
@@ -86,7 +76,7 @@ export default function App() {
     setView(v);
     setSheet('mid');
     const u = new URL(location.href);
-    if (v === 'now') u.searchParams.delete('view'); else u.searchParams.set('view', v);
+    if (v === 'conditions') u.searchParams.delete('view'); else u.searchParams.set('view', v);
     history.replaceState(null, '', u);
   };
 
@@ -98,8 +88,8 @@ export default function App() {
         <aside className="panel">
           <header className="panel-head">
             <div className="brand">
-              <div className="brand-mark"><Snowflake size={18} /></div>
-              <div>Pogoda Drogowa{isDemo() ? <small style={{ color: '#a78bfa', fontWeight: 700 }}>Tryb demonstracyjny</small> : <small>Warunki na drogach w Polsce</small>}</div>
+              <div className="brand-mark"><Mountain size={18} /></div>
+              <div>Pogoda Offroad{isDemo() ? <small style={{ color: '#a78bfa', fontWeight: 700 }}>Tryb demonstracyjny</small> : <small>Las, pola, drogi terenowe</small>}</div>
             </div>
             <div className="head-actions">
               <button className="icon-btn" onClick={cycleTheme} aria-label={dark ? 'Motyw jasny' : 'Motyw ciemny'} title={dark ? 'Motyw jasny' : 'Motyw ciemny'}>
@@ -111,29 +101,32 @@ export default function App() {
             {TABS.map((t) => (
               <button key={t.id} className="tab" role="tab" aria-selected={view === t.id} onClick={() => go(t.id)}>
                 <t.icon size={15} /> {t.label}
-                {t.id === 'now' && urgent && <span className="dot" aria-label="Aktywne ostrzeżenie" />}
+                {t.id === 'conditions' && urgent && <span className="dot" aria-label="Aktywne ostrzeżenie" />}
               </button>
             ))}
           </nav>
           <div className="panel-body">
             <button className="sheet-handle" aria-label={sheet === 'max' ? 'Zwiń panel' : 'Rozwiń panel'}
               onClick={() => setSheet(sheet === 'mid' ? 'max' : sheet === 'max' ? 'min' : 'mid')} />
-            <div hidden={view !== 'now'}>
-              <NowView loc={loc} locStatus={status} onLocate={locate} onPick={setManual} warnings={locWarnings} active={view === 'now'} />
+            <div hidden={view !== 'conditions'}>
+              <ConditionsView loc={loc} locStatus={status} onLocate={locate} onPick={setManual} warnings={locWarnings} active={view === 'conditions'} />
             </div>
             <div hidden={view !== 'route'}>
-              <RouteView loc={loc} onLocate={locate} warnings={warnings} active={view === 'route'} onSaveWatch={(w) => setWatches([...watches, w])} />
+              <OffroadRouteView loc={loc} onLocate={locate} active={view === 'route'} onSaved={() => setTracksRev((r) => r + 1)} navTarget={navTarget} />
             </div>
             <div hidden={view !== 'map'}>
-              <MapView warnings={warnings} active={view === 'map'} />
+              <OffroadMapView active={view === 'map'} loc={loc} />
             </div>
-            <div hidden={view !== 'alerts'}>
-              <AlertsView watches={watches} setWatches={setWatches} warnings={warnings} loc={loc} />
+            <div hidden={view !== 'places'}>
+              <PlacesView loc={loc} active={view === 'places'} onNavigate={(place) => { setNavTarget((t) => ({ place, n: (t?.n ?? 0) + 1 })); go('route'); }} />
+            </div>
+            <div hidden={view !== 'tracks'}>
+              <TracksView active={view === 'tracks'} refreshKey={tracksRev} />
             </div>
             <footer className="xs" style={{ marginTop: 24, textAlign: 'center', lineHeight: 1.6 }}>
               Prognoza: Open-Meteo.com (CC BY 4.0) · Ostrzeżenia: IMGW-PIB<br />
-              Mapa i trasy: © OpenStreetMap, OpenFreeMap, OSRM<br />
-              Ocena ryzyka ma charakter orientacyjny. Zawsze dostosuj jazdę do warunków.
+              Mapa i drogi: © OpenStreetMap (ODbL), OpenFreeMap<br />
+              Przejezdność i status prawny dróg są oceniane automatycznie i nie zastępują znaków ani rozsądku w terenie.
             </footer>
           </div>
         </aside>
@@ -144,7 +137,7 @@ export default function App() {
         {TABS.map((t) => (
           <button key={t.id} role="tab" aria-selected={view === t.id} onClick={() => go(t.id)}>
             <t.icon size={21} />{t.label}
-            {t.id === 'now' && urgent && <span className="dot" />}
+            {t.id === 'conditions' && urgent && <span className="dot" />}
           </button>
         ))}
       </nav>

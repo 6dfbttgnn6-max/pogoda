@@ -19,9 +19,9 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       },
       manifest: {
-        name: 'Pogoda Drogowa – pogoda dla kierowców',
-        short_name: 'Pogoda Drogowa',
-        description: 'Oblodzenie, gołoledź, śnieg i deszcz na Twojej trasie. Prognoza dla kierowców w Polsce.',
+        name: 'Pogoda Offroad – drogi terenowe i przejezdność',
+        short_name: 'Pogoda Offroad',
+        description: 'Trasy drogami polnymi i leśnymi, przejezdność po opadach, zakazy wjazdu i nagrywanie śladów GPS.',
         lang: 'pl',
         theme_color: '#0b1220',
         background_color: '#0b1220',
