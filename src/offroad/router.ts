@@ -1,6 +1,6 @@
 import type { LngLat } from '../types';
 import { EXT, globalToLngLat, lngLatToGlobal, lngLatToTile, loadTiles, type DecodedTile, type RoadSeg } from './tiles';
-import { costFactor, legalOf, speedKmh, type Legal, type Vehicle } from './legal';
+import { costFactor, isAsphalt, legalOf, speedKmh, type Legal, type Vehicle } from './legal';
 
 /**
  * Router terenowy działający w przeglądarce.
@@ -94,14 +94,20 @@ function meters(g: Graph, u: number, v: number): number {
   return Math.hypot(x, y) * 6371e3;
 }
 
-export function nearestNode(g: Graph, p: LngLat, maxMeters = 1500): number {
+/**
+ * Najbliższy węzeł sieci. Domyślnie tylko węzły na drogach, po których wolno jechać:
+ * punkt z wyszukiwarki (np. rynek miasta) często leży przy chodniku lub deptaku.
+ */
+export function nearestNode(g: Graph, p: LngLat, maxMeters = 1500, drivableOnly = true): number {
   const [gx, gy] = lngLatToGlobal(p[0], p[1]);
   let best = -1, bd = Infinity;
   for (let i = 0; i < g.coords.length; i++) {
     if (!g.adj[i].length) continue;
+    if (drivableOnly && !g.adj[i].some((e) => e.legal.status !== 'forbidden')) continue;
     const d = (g.coords[i][0] - gx) ** 2 + (g.coords[i][1] - gy) ** 2;
     if (d < bd) { bd = d; best = i; }
   }
+  if (best < 0 && drivableOnly) return nearestNode(g, p, maxMeters, false);
   if (best < 0) return -1;
   const [lon, lat] = globalToLngLat(g.coords[best][0], g.coords[best][1]);
   const r = Math.PI / 180;
@@ -116,6 +122,8 @@ export interface OffroadRoute {
   seconds: number;
   forbiddenMeters: number;
   offroadMeters: number; // drogi polne/leśne/gruntowe
+  asphaltMeters: number; // łączniki asfaltowe / publiczne
+  longestAsphalt: number;
   byStatus: Record<'ok' | 'road' | 'forbidden', number>;
 }
 
@@ -180,14 +188,20 @@ export function findRoute(g: Graph, s: number, t: number, vehicle: Vehicle, allo
     } else merged.push({ ...l, coords: [...l.coords] });
   }
   const byStatus = { ok: 0, road: 0, forbidden: 0 };
-  let offroad = 0;
-  for (const l of merged) { byStatus[l.legal.status] += l.meters; if (['track', 'service', 'path'].includes(l.seg.cls) || l.seg.surface === 'unpaved') offroad += l.meters; }
+  let offroad = 0, asphalt = 0, run = 0, longest = 0;
+  for (const l of merged) {
+    byStatus[l.legal.status] += l.meters;
+    if (isAsphalt(l.seg)) { asphalt += l.meters; run += l.meters; longest = Math.max(longest, run); }
+    else { offroad += l.meters; run = 0; }
+  }
   return {
     legs: merged,
     meters: merged.reduce((a, l) => a + l.meters, 0),
     seconds: merged.reduce((a, l) => a + l.seconds, 0),
     forbiddenMeters: byStatus.forbidden,
     offroadMeters: offroad,
+    asphaltMeters: asphalt,
+    longestAsphalt: longest,
     byStatus,
   };
 }

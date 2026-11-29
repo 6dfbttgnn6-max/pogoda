@@ -7,7 +7,7 @@ import { planOffroadRoute, RouteError, type OffroadRoute } from '../offroad/rout
 import { fetchTerrainForecast, nowIndex, type TerrainForecast } from '../offroad/forecast';
 import { assessTerrain, forSurface, PASS_LABEL, type Pass, type TerrainState } from '../offroad/trafficability';
 import { offroadPrep } from '../offroad/prep';
-import { VEHICLE_LABEL } from '../offroad/legal';
+import { VEHICLE_LABEL, isAsphalt } from '../offroad/legal';
 import { ASPHALT_COLOR, CLASS_LABEL, DIRT_COLOR, FORBIDDEN_COLOR, PassBadge, SURFACE_LABEL, VehiclePicker, km, lineColor, lineKind, useVehicle } from '../offroad/ui';
 import { computeStats, saveTrack, toGpx, type Track } from '../offroad/tracks';
 import { PlaceSearch } from '../components/PlaceSearch';
@@ -88,15 +88,16 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
       type: 'FeatureCollection' as const,
       features: res.route.legs.map((l, k) => ({
         type: 'Feature' as const,
-        properties: { color: lineColor(lineKind(l.seg, l.legal.status), dark), forbidden: l.legal.status === 'forbidden' ? 1 : 0, k },
+        properties: { color: lineColor(lineKind(l.seg, l.legal.status), dark), kind: lineKind(l.seg, l.legal.status), k },
         geometry: { type: 'LineString' as const, coordinates: l.coords },
       })),
     };
     const before = firstSymbolLayer(m);
     m.addSource('or-route', { type: 'geojson', data: fc });
-    m.addLayer({ id: 'or-casing', type: 'line', source: 'or-route', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': dark ? '#020617' : '#ffffff', 'line-width': 9 } }, before);
-    m.addLayer({ id: 'or-line', type: 'line', source: 'or-route', filter: ['==', ['get', 'forbidden'], 0], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } }, before);
-    m.addLayer({ id: 'or-forbidden', type: 'line', source: 'or-route', filter: ['==', ['get', 'forbidden'], 1], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-dasharray': [1.4, 1] } }, before);
+    m.addLayer({ id: 'or-casing', type: 'line', source: 'or-route', filter: ['!=', ['get', 'kind'], 'asphalt'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': dark ? '#020617' : '#ffffff', 'line-width': 9 } }, before);
+    m.addLayer({ id: 'or-asphalt', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'asphalt'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-dasharray': [2, 1.5] } }, before);
+    m.addLayer({ id: 'or-line', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'dirt'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5.5 } }, before);
+    m.addLayer({ id: 'or-forbidden', type: 'line', source: 'or-route', filter: ['==', ['get', 'kind'], 'forbidden'], layout: { 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-dasharray': [1.4, 1] } }, before);
     const pin = (t: string, bg: string) => { const el = document.createElement('div'); el.className = 'pin'; el.style.background = bg; el.textContent = t; return el; };
     const first = res.route.legs[0].coords[0], lastLeg = res.route.legs[res.route.legs.length - 1];
     const a = new maplibregl.Marker({ element: pin('A', '#2563eb') }).setLngLat(first).addTo(m);
@@ -112,11 +113,11 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
       div.append(t1, t2, t3);
       popup.setLngLat(e.lngLat).setDOMContent(div).addTo(m);
     };
-    for (const id of ['or-line', 'or-forbidden']) m.on('click', id, onClick);
+    for (const id of ['or-line', 'or-forbidden', 'or-asphalt']) m.on('click', id, onClick);
     return () => {
-      for (const id of ['or-line', 'or-forbidden']) m.off('click', id, onClick);
+      for (const id of ['or-line', 'or-forbidden', 'or-asphalt']) m.off('click', id, onClick);
       popup.remove(); a.remove(); b.remove();
-      removeLayers(m, ['or-forbidden', 'or-line', 'or-casing'], ['or-route']);
+      removeLayers(m, ['or-forbidden', 'or-line', 'or-asphalt', 'or-casing'], ['or-route']);
     };
   }, [active, res, dark]);
 
@@ -189,14 +190,14 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
             <div className="metrics m4">
               <div className="metric"><div className="k">Dystans</div><div className="v">{km(r.meters)}</div></div>
               <div className="metric"><div className="k">Czas</div><div className="v sm">{formatDuration(r.seconds)}</div></div>
-              <div className="metric"><div className="k">Teren</div><div className="v">{Math.round((r.offroadMeters / Math.max(1, r.meters)) * 100)}<small>%</small></div></div>
+              <div className="metric"><div className="k">Gruntowe</div><div className="v">{Math.round((r.offroadMeters / Math.max(1, r.meters)) * 100)}<small>%</small></div></div>
               <div className="metric"><div className="k">Zakaz</div><div className="v" style={{ color: r.forbiddenMeters > 50 ? 'var(--zk)' : undefined }}>{r.forbiddenMeters > 50 ? km(r.forbiddenMeters) : '0'}</div></div>
             </div>
           </section>
 
           <div className="map-key">
             <span><i style={{ background: DIRT_COLOR[dark ? 'dark' : 'light'] }} />leśne, polne, gruntowe</span>
-            <span><i style={{ background: ASPHALT_COLOR[dark ? 'dark' : 'light'] }} />asfalt, publiczne</span>
+            <span><i className="dash" style={{ color: ASPHALT_COLOR[dark ? 'dark' : 'light'] }} />łącznik asfaltowy</span>
             <span><i className="dash" style={{ color: FORBIDDEN_COLOR[dark ? 'dark' : 'light'] }} />zakaz</span>
           </div>
 
@@ -212,6 +213,14 @@ export function OffroadRouteView({ loc, onLocate, active, onSaved, navTarget }: 
             {forbiddenLegs.length ? summarizeForbidden(r).map((x) => <p key={x.reason}><span className="badge zk">{km(x.meters)}</span> {x.reason}</p>)
               : <p>Trasa omija lasy bez potwierdzonego dopuszczenia ruchu, parki narodowe i rezerwaty. Na miejscu i tak zwracaj uwagę na znaki: dane mapowe nie zawierają wszystkich zakazów.</p>}
           </div>
+
+          {r.asphaltMeters > 100 && (
+            <div className="card msg">
+              <div className="msg-h"><RouteIcon size={17} style={{ color: 'var(--accent)' }} /><b>Łączniki asfaltowe: {km(r.asphaltMeters)}</b></div>
+              <p>Drogi asfaltowe i publiczne są użyte tylko tam, gdzie w danych mapowych nie ma połączenia drogami gruntowymi, np. przy moście na rzece.{r.longestAsphalt > 2000 ? ` Najdłuższy łącznik ma ${km(r.longestAsphalt)}.` : ''}</p>
+              {r.asphaltMeters / r.meters > 0.35 && <p>Na tym kierunku brakuje ciągłych dróg gruntowych. Możesz wybrać pośredni cel w terenie (np. las lub wieś obok) albo inny kierunek.</p>}
+            </div>
+          )}
 
           <div className="section-title"><span>Jak się przygotować</span></div>
           <AdviceCard items={advice} />
@@ -262,7 +271,7 @@ function groupLegs(r: OffroadRoute, pass: Pass[]) {
   const out: Array<{ from: number; to: number; label: string; surface: string | null; forbidden: boolean; reason: string; pass: Pass }> = [];
   let acc = 0;
   r.legs.forEach((l, k) => {
-    const label = CLASS_LABEL[l.seg.cls] ?? l.seg.cls;
+    const label = isAsphalt(l.seg) && l.legal.status !== 'forbidden' ? `Łącznik asfaltowy (${(CLASS_LABEL[l.seg.cls] ?? 'droga').toLowerCase()})` : CLASS_LABEL[l.seg.cls] ?? l.seg.cls;
     const forbidden = l.legal.status === 'forbidden';
     const last = out[out.length - 1];
     if (last && last.label === label && last.forbidden === forbidden && last.pass === pass[k] && (!forbidden || last.reason === l.legal.reason)) last.to = acc + l.meters;

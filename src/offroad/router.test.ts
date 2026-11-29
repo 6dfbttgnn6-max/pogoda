@@ -27,6 +27,7 @@ describe('status prawny odcinka', () => {
   it('rezerwat = zakaz poza drogami publicznymi', () => expect(legalOf({ ...base, zone: 'protected', zoneName: 'Rezerwat X' }).reason).toMatch(/Rezerwat X/));
   it('ścieżka rowerowa = zakaz', () => expect(legalOf({ ...base, cls: 'path', subclass: 'cycleway' }).status).toBe('forbidden'));
   it('access=no = zakaz', () => expect(legalOf({ ...base, access: 'no' }).status).toBe('forbidden'));
+  it('droga w budowie = zakaz', () => expect(legalOf({ ...base, cls: 'secondary_construction' }).status).toBe('forbidden'));
 });
 
 describe('router na sztucznej sieci', () => {
@@ -71,6 +72,19 @@ describe('router na prawdziwych kafelkach (okolice Szreńska)', () => {
     expect(r!.forbiddenMeters).toBe(0);
     expect(r!.offroadMeters).toBeGreaterThan(0);
     expect(r!.meters / 1000).toBeLessThan(10);
+  });
+  it('asfalt jest wielokrotnie droższy od drogi gruntowej', async () => {
+    const { costFactor } = await import('./legal');
+    const c = (cls: string, surface: string | null) => costFactor({ cls, subclass: null, surface }, 'quad');
+    expect(c('track', null)).toBeLessThan(c('minor', 'unpaved'));
+    expect(c('minor', 'unpaved')).toBeLessThan(c('minor', null));
+    expect(c('minor', null)).toBeLessThan(c('minor', 'paved'));
+    expect(c('tertiary', 'paved') / c('track', null)).toBeGreaterThanOrEqual(10);
+  });
+  it('cel przy chodniku przypina się do drogi przejezdnej', () => {
+    const g = buildGraph(tiles);
+    const n = nearestNode(g, [20.1222, 53.0115]);
+    expect(g.adj[n].some((e) => e.legal.status !== 'forbidden')).toBe(true);
   });
 });
 
