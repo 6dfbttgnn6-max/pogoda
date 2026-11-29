@@ -51,8 +51,9 @@ export function costFactor(s: Pick<RoadSeg, 'cls' | 'subclass' | 'surface'>, v: 
     case 'track': return unpaved || !s.surface ? 1.0 : 1.3;
     case 'service': return unpaved ? 1.15 : 6;
     case 'path': return v === 'enduro' ? 2.5 : v === 'quad' ? 4 : 12;
-    case 'minor': return unpaved ? 1.2 : s.surface === 'paved' ? 9 : 4;
-    case 'tertiary': return unpaved ? 1.5 : 14;
+    // nawierzchnia nieoznaczona w OSM: na wsiach często szuter lub grunt, więc lepsza niż pewny asfalt
+    case 'minor': return unpaved ? 1.2 : s.surface === 'paved' ? 9 : 2.2;
+    case 'tertiary': return unpaved ? 1.5 : s.surface === 'paved' ? 14 : 3.5;
     case 'secondary': return 22;
     case 'primary': return 32;
     case 'motorway': case 'trunk': return 200;
@@ -60,11 +61,16 @@ export function costFactor(s: Pick<RoadSeg, 'cls' | 'subclass' | 'surface'>, v: 
   }
 }
 
-/** Czy odcinek to asfalt / droga publiczna (łącznik), a nie droga gruntowa. */
+/** Czy odcinek to pewny asfalt (łącznik), a nie droga gruntowa lub o nieznanej nawierzchni. */
 export function isAsphalt(s: Pick<RoadSeg, 'cls' | 'surface'>): boolean {
   if (s.surface === 'unpaved') return false;
   if (s.cls === 'track' || s.cls === 'path') return false;
-  return s.surface === 'paved' || ['minor', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway'].includes(s.cls);
+  return s.surface === 'paved' || ['secondary', 'primary', 'trunk', 'motorway'].includes(s.cls);
+}
+
+/** Droga lokalna lub powiatowa bez oznaczonej nawierzchni: może być gruntowa, szutrowa albo asfaltowa. */
+export function isUnknownSurface(s: Pick<RoadSeg, 'cls' | 'surface'>): boolean {
+  return !s.surface && ['minor', 'tertiary', 'service'].includes(s.cls);
 }
 
 /** Przybliżona prędkość (km/h) do szacowania czasu przejazdu. */

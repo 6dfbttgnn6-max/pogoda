@@ -4,7 +4,7 @@ import type { GeoJSONSource } from 'maplibre-gl';
 import { Crosshair, Info, Loader2, ZoomIn } from 'lucide-react';
 import { globalToLngLat, lngLatToTile, loadTiles } from '../offroad/tiles';
 import { legalOf } from '../offroad/legal';
-import { CLASS_LABEL, DIRT_COLOR, FORBIDDEN_COLOR, STATUS_LABEL, SURFACE_LABEL, lineKind } from '../offroad/ui';
+import { CLASS_LABEL, DIRT_COLOR, FORBIDDEN_COLOR, STATUS_LABEL, SURFACE_LABEL, UNKNOWN_COLOR, lineKind } from '../offroad/ui';
 import { firstSymbolLayer, MapOverlay, removeLayers, useMap, useMapEffect } from '../components/MapCanvas';
 import type { UserLocation } from '../lib/location';
 
@@ -22,10 +22,15 @@ export function OffroadMapView({ active, loc }: { active: boolean; loc: UserLoca
   useMapEffect((m) => {
     if (!active) return;
     const t = dark ? 'dark' : 'light';
-    const c = { dirt: DIRT_COLOR[t], zk: FORBIDDEN_COLOR[t] };
+    const c = { dirt: DIRT_COLOR[t], zk: FORBIDDEN_COLOR[t], unknown: UNKNOWN_COLOR[t] };
     m.addSource('or-roads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     const before = firstSymbolLayer(m);
     m.addLayer({ id: 'or-roads-casing', type: 'line', source: 'or-roads', filter: ['!=', ['get', 'k'], 'asphalt'], minzoom: MIN_ZOOM, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': dark ? '#020617' : '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 3, 16, 8], 'line-opacity': 0.9 } }, before);
+    m.addLayer({
+      id: 'or-roads-unknown', type: 'line', source: 'or-roads', filter: ['==', ['get', 'k'], 'unknown'], minzoom: MIN_ZOOM,
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': c.unknown, 'line-width': ['interpolate', ['linear'], ['zoom'], 12, 1.4, 16, 4.5] },
+    }, before);
     m.addLayer({
       id: 'or-roads-ok', type: 'line', source: 'or-roads', filter: ['==', ['get', 'k'], 'dirt'], minzoom: MIN_ZOOM,
       layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -48,7 +53,7 @@ export function OffroadMapView({ active, loc }: { active: boolean; loc: UserLoca
     };
     const enter = () => (m.getCanvas().style.cursor = 'pointer');
     const leave = () => (m.getCanvas().style.cursor = '');
-    for (const id of ['or-roads-ok', 'or-roads-zk']) { m.on('click', id, onClick); m.on('mouseenter', id, enter); m.on('mouseleave', id, leave); }
+    for (const id of ['or-roads-ok', 'or-roads-zk', 'or-roads-unknown']) { m.on('click', id, onClick); m.on('mouseenter', id, enter); m.on('mouseleave', id, leave); }
 
     const refresh = async () => {
       const z = m.getZoom();
@@ -91,9 +96,9 @@ export function OffroadMapView({ active, loc }: { active: boolean; loc: UserLoca
     return () => {
       clearTimeout(timer);
       m.off('moveend', onMove);
-      for (const id of ['or-roads-ok', 'or-roads-zk']) { m.off('click', id, onClick); m.off('mouseenter', id, enter); m.off('mouseleave', id, leave); }
+      for (const id of ['or-roads-ok', 'or-roads-zk', 'or-roads-unknown']) { m.off('click', id, onClick); m.off('mouseenter', id, enter); m.off('mouseleave', id, leave); }
       popup.remove();
-      removeLayers(m, ['or-roads-zk', 'or-roads-ok', 'or-roads-casing'], ['or-roads']);
+      removeLayers(m, ['or-roads-zk', 'or-roads-ok', 'or-roads-unknown', 'or-roads-casing'], ['or-roads']);
     };
   }, [active, dark]);
 
@@ -119,6 +124,7 @@ export function OffroadMapView({ active, loc }: { active: boolean; loc: UserLoca
         <div className="section-title" style={{ marginTop: 0 }}><span>Drogi terenowe w widocznym obszarze</span></div>
         <div className="card legend-card">
           <div className="lg"><i style={{ background: DIRT_COLOR[dark ? 'dark' : 'light'] }} />Drogi leśne, polne i gruntowe (dozwolone)</div>
+          <div className="lg"><i style={{ background: UNKNOWN_COLOR[dark ? 'dark' : 'light'] }} />Nawierzchnia nieznana (może być gruntowa)</div>
           <div className="lg"><i className="dash" style={{ color: FORBIDDEN_COLOR[dark ? 'dark' : 'light'] }} />Zakaz wjazdu (las bez znaku, rezerwat, ścieżka)</div>
           {counts && zoomOk && <div className="xs" style={{ marginTop: 6 }}>W widoku: {counts.ok} odcinków gruntowych dozwolonych, <span style={{ color: 'var(--zk)' }}>{counts.forbidden} z zakazem</span>.</div>}
         </div>
@@ -135,6 +141,8 @@ function relevantForMap(s: { cls: string; subclass: string | null; surface: stri
   if (s.cls === 'track') return true;
   if (s.cls === 'path') return s.subclass === 'path' || s.subclass === 'bridleway' || s.subclass === 'track';
   if (s.cls === 'service') return s.surface === 'unpaved' || s.zone !== 'none';
-  // asfalt i drogi publiczne pomijamy: mapa pokazuje tylko drogi gruntowe i zakazy
-  return s.surface === 'unpaved' && ['minor', 'tertiary'].includes(s.cls);
+  // asfalt pomijamy; drogi bez oznaczonej nawierzchni pokazujemy poza osiedlami (mogą być gruntowe)
+  if (s.surface === 'unpaved') return ['minor', 'tertiary'].includes(s.cls);
+  if (!s.surface) return (s.cls === 'minor' && s.subclass === 'unclassified') || s.cls === 'tertiary';
+  return false;
 }

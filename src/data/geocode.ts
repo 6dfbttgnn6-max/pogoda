@@ -12,17 +12,24 @@ type PhotonFeature = {
 
 const uniq = (xs: Array<string | undefined>) => [...new Set(xs.filter(Boolean) as string[])];
 
-export async function searchPlaces(q: string, signal?: AbortSignal, near?: { lat: number; lon: number }): Promise<Place[]> {
+export async function searchPlaces(q: string, signal?: AbortSignal, near?: { lat: number; lon: number }, local = false): Promise<Place[]> {
   if (q.trim().length < 2) return [];
   const p = new URLSearchParams({ q, limit: '7' });
   // Preferuj Polskę i okolicę użytkownika
   const bias = near ?? { lat: 52.0, lon: 19.4 };
   p.set('lat', String(bias.lat));
   p.set('lon', String(bias.lon));
-  p.set('bbox', '12.0,48.0,26.5,56.0');
-  // Słaba preferencja okolicy: miasta w całej Polsce wygrywają z ulicami o podobnej nazwie obok
-  p.set('location_bias_scale', '0.1');
-  p.set('zoom', '7');
+  if (local && near) {
+    // punkty pośrednie: tylko okolica (ok. 60 km), bo nazwy wsi powtarzają się w całej Polsce
+    p.set('bbox', [near.lon - 0.9, near.lat - 0.55, near.lon + 0.9, near.lat + 0.55].map((v) => v.toFixed(3)).join(','));
+    p.set('location_bias_scale', '0.6');
+    p.set('zoom', '11');
+  } else {
+    p.set('bbox', '12.0,48.0,26.5,56.0');
+    // Słaba preferencja okolicy: miasta w całej Polsce wygrywają z ulicami o podobnej nazwie obok
+    p.set('location_bias_scale', '0.1');
+    p.set('zoom', '7');
+  }
   const res = await fetch(`${PHOTON}?${p}`, { signal });
   if (!res.ok) throw new Error('Wyszukiwarka miejsc jest niedostępna.');
   const json = (await res.json()) as { features: PhotonFeature[] };
@@ -35,6 +42,12 @@ export async function searchPlaces(q: string, signal?: AbortSignal, near?: { lat
       const label = uniq([street !== name ? street : undefined, pr.city !== name ? pr.city : undefined, pr.county, pr.state, pr.countrycode !== 'PL' ? pr.country : undefined]).join(', ');
       const rank = pr.osm_value === 'city' ? 0 : pr.osm_value === 'town' ? 1 : pr.osm_value === 'village' ? 2 : street ? 4 : 3;
       return { name, label, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], rank };
+    })
+    .map((x) => {
+      if (!local || !near) return x;
+      // punkty pośrednie: najbliższe trasie na górze, z odległością w opisie
+      const km = Math.hypot((x.lon - near.lon) * 111.3 * Math.cos((near.lat * Math.PI) / 180), (x.lat - near.lat) * 110.6);
+      return { ...x, rank: km, label: `${Math.round(km)} km od środka trasy${x.label ? ` · ${x.label}` : ''}` };
     })
     .sort((a, b) => a.rank - b.rank)
     .filter((x) => {

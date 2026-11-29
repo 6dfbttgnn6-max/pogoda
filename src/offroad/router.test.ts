@@ -78,6 +78,8 @@ describe('router na prawdziwych kafelkach (okolice Szreńska)', () => {
     const c = (cls: string, surface: string | null) => costFactor({ cls, subclass: null, surface }, 'quad');
     expect(c('track', null)).toBeLessThan(c('minor', 'unpaved'));
     expect(c('minor', 'unpaved')).toBeLessThan(c('minor', null));
+    // nieoznaczona nawierzchnia jest lepsza od pewnego asfaltu
+    expect(c('tertiary', null)).toBeLessThan(c('tertiary', 'paved'));
     expect(c('minor', null)).toBeLessThan(c('minor', 'paved'));
     expect(c('tertiary', 'paved') / c('track', null)).toBeGreaterThanOrEqual(10);
   });
@@ -103,6 +105,8 @@ describe('kolory linii', async () => {
     expect(lineKind({ cls: 'track', surface: 'paved' }, 'ok')).toBe('dirt');
     expect(lineKind({ cls: 'minor', surface: 'unpaved' }, 'road')).toBe('dirt');
     expect(lineKind({ cls: 'tertiary', surface: 'paved' }, 'road')).toBe('asphalt');
-    expect(lineKind({ cls: 'minor', surface: null }, 'road')).toBe('asphalt');
+    expect(lineKind({ cls: 'minor', surface: null }, 'road')).toBe('unknown');
+    expect(lineKind({ cls: 'tertiary', surface: null }, 'road')).toBe('unknown');
+    expect(lineKind({ cls: 'secondary', surface: null }, 'road')).toBe('asphalt');
   });
 });

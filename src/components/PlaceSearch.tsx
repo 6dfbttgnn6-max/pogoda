@@ -11,9 +11,11 @@ interface Props {
   near?: { lat: number; lon: number };
   extra?: Array<{ label: string; icon: React.ReactNode; onPick: () => void }>;
   autoFocus?: boolean;
+  /** szukaj tylko w okolicy punktu `near` */
+  local?: boolean;
 }
 
-export function PlaceSearch({ value, onChange, placeholder, icon, near, extra = [], autoFocus }: Props) {
+export function PlaceSearch({ value, onChange, placeholder, icon, near, extra = [], autoFocus, local }: Props) {
   const [q, setQ] = useState(value?.name ?? '');
   const [items, setItems] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
@@ -29,7 +31,7 @@ export function PlaceSearch({ value, onChange, placeholder, icon, near, extra = 
     const ac = new AbortController();
     const t = setTimeout(async () => {
       setBusy(true);
-      try { setItems(await searchPlaces(q, ac.signal, near)); setActive(0); }
+      try { setItems(await searchPlaces(q, ac.signal, near, local)); setActive(0); }
       catch { /* przerwane lub brak sieci */ }
       finally { setBusy(false); }
     }, 220);

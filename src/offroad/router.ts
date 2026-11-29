@@ -1,6 +1,6 @@
 import type { LngLat } from '../types';
 import { EXT, globalToLngLat, lngLatToGlobal, lngLatToTile, loadTiles, type DecodedTile, type RoadSeg } from './tiles';
-import { costFactor, isAsphalt, legalOf, speedKmh, type Legal, type Vehicle } from './legal';
+import { costFactor, isAsphalt, isUnknownSurface, legalOf, speedKmh, type Legal, type Vehicle } from './legal';
 
 /**
  * Router terenowy działający w przeglądarce.
@@ -123,6 +123,7 @@ export interface OffroadRoute {
   forbiddenMeters: number;
   offroadMeters: number; // drogi polne/leśne/gruntowe
   asphaltMeters: number; // łączniki asfaltowe / publiczne
+  unknownMeters: number; // drogi lokalne bez oznaczonej nawierzchni
   longestAsphalt: number;
   byStatus: Record<'ok' | 'road' | 'forbidden', number>;
 }
@@ -188,10 +189,11 @@ export function findRoute(g: Graph, s: number, t: number, vehicle: Vehicle, allo
     } else merged.push({ ...l, coords: [...l.coords] });
   }
   const byStatus = { ok: 0, road: 0, forbidden: 0 };
-  let offroad = 0, asphalt = 0, run = 0, longest = 0;
+  let offroad = 0, asphalt = 0, unknown = 0, run = 0, longest = 0;
   for (const l of merged) {
     byStatus[l.legal.status] += l.meters;
     if (isAsphalt(l.seg)) { asphalt += l.meters; run += l.meters; longest = Math.max(longest, run); }
+    else if (isUnknownSurface(l.seg)) { unknown += l.meters; run = 0; }
     else { offroad += l.meters; run = 0; }
   }
   return {
@@ -201,6 +203,7 @@ export function findRoute(g: Graph, s: number, t: number, vehicle: Vehicle, allo
     forbiddenMeters: byStatus.forbidden,
     offroadMeters: offroad,
     asphaltMeters: asphalt,
+    unknownMeters: unknown,
     longestAsphalt: longest,
     byStatus,
   };
@@ -232,20 +235,56 @@ export const MAX_TILES = 700;
 
 export class RouteError extends Error {}
 
+/** Sklejenie tras kolejnych etapów (A→P1→…→B) w jedną. */
+function joinRoutes(parts: OffroadRoute[]): OffroadRoute {
+  const legs = parts.flatMap((p) => p.legs);
+  const sum = (k: keyof Pick<OffroadRoute, 'meters' | 'seconds' | 'forbiddenMeters' | 'offroadMeters' | 'asphaltMeters' | 'unknownMeters'>) => parts.reduce((a, p) => a + p[k], 0);
+  return {
+    legs,
+    meters: sum('meters'), seconds: sum('seconds'), forbiddenMeters: sum('forbiddenMeters'),
+    offroadMeters: sum('offroadMeters'), asphaltMeters: sum('asphaltMeters'), unknownMeters: sum('unknownMeters'),
+    longestAsphalt: Math.max(0, ...parts.map((p) => p.longestAsphalt)),
+    byStatus: {
+      ok: parts.reduce((a, p) => a + p.byStatus.ok, 0),
+      road: parts.reduce((a, p) => a + p.byStatus.road, 0),
+      forbidden: parts.reduce((a, p) => a + p.byStatus.forbidden, 0),
+    },
+  };
+}
+
+/**
+ * Trasa terenowa przez punkty: [start, ...punkty pośrednie, cel].
+ * Punkty pośrednie pozwalają poprowadzić trasę drogą, o której wie kierowca,
+ * a której router sam by nie wybrał (np. luka w danych mapowych).
+ */
 export async function planOffroadRoute(
-  from: LngLat, to: LngLat, vehicle: Vehicle,
+  points: LngLat[], vehicle: Vehicle,
   { onProgress, signal }: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal } = {},
 ): Promise<{ route: OffroadRoute; usedForbidden: boolean }> {
-  const tiles = corridorTiles(from, to);
+  if (points.length < 2) throw new RouteError('Podaj start i cel.');
+  const keys = new Set<string>();
+  const tiles: Array<[number, number]> = [];
+  for (let i = 1; i < points.length; i++) for (const t of corridorTiles(points[i - 1], points[i])) {
+    const k = `${t[0]}/${t[1]}`;
+    if (!keys.has(k)) { keys.add(k); tiles.push(t); }
+  }
   if (tiles.length > MAX_TILES) throw new RouteError('Trasa jest za długa do wyznaczenia w terenie (maks. ok. 50–60 km w linii prostej). Podziel ją na krótsze etapy.');
   const decoded = await loadTiles(tiles, onProgress, signal);
   const g = buildGraph(decoded);
-  const s = nearestNode(g, from), t = nearestNode(g, to);
-  if (s < 0) throw new RouteError('W pobliżu punktu startowego nie ma żadnej drogi w danych mapowych.');
-  if (t < 0) throw new RouteError('W pobliżu celu nie ma żadnej drogi w danych mapowych.');
-  const legal = findRoute(g, s, t, vehicle, false);
-  if (legal) return { route: legal, usedForbidden: false };
-  const any = findRoute(g, s, t, vehicle, true);
-  if (any) return { route: any, usedForbidden: true };
-  throw new RouteError('Nie udało się połączyć startu z celem po drogach z danych mapowych.');
+  const nodes = points.map((p, i) => {
+    const n = nearestNode(g, p);
+    if (n < 0) throw new RouteError(i === 0 ? 'W pobliżu punktu startowego nie ma żadnej drogi w danych mapowych.' : i === points.length - 1 ? 'W pobliżu celu nie ma żadnej drogi w danych mapowych.' : `W pobliżu punktu pośredniego nr ${i} nie ma żadnej drogi w danych mapowych.`);
+    return n;
+  });
+  const parts: OffroadRoute[] = [];
+  let usedForbidden = false;
+  for (let i = 1; i < nodes.length; i++) {
+    if (nodes[i] === nodes[i - 1]) continue;
+    let r = findRoute(g, nodes[i - 1], nodes[i], vehicle, false);
+    if (!r) { r = findRoute(g, nodes[i - 1], nodes[i], vehicle, true); usedForbidden = usedForbidden || !!r; }
+    if (!r) throw new RouteError(points.length > 2 ? `Nie udało się połączyć etapu ${i} po drogach z danych mapowych.` : 'Nie udało się połączyć startu z celem po drogach z danych mapowych.');
+    parts.push(r);
+  }
+  if (!parts.length) throw new RouteError('Start i cel są w tym samym miejscu.');
+  return { route: joinRoutes(parts), usedForbidden };
 }
